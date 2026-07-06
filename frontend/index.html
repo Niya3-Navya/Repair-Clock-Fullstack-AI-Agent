@@ -1,0 +1,905 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>RepairClock — Make Landlords Fix Repairs</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            sage: {
+              50: '#f4f7f6',
+              100: '#e2eae8',
+              200: '#c6d6d2',
+              500: '#7a9e96',
+              600: '#61827b',
+              700: '#4f6a64',
+              900: '#2b3b38',
+            },
+            warm: {
+              50: '#faf9f6',
+              100: '#f5f3ed',
+              200: '#e6e2d8',
+              800: '#4a473f',
+            }
+          }
+        }
+      }
+    }
+  </script>
+  <!-- Custom Styles -->
+  <link rel="stylesheet" href="index.css">
+  <!-- FontAwesome Icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  
+  <!-- React and Babel CDNs for browser execution -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+</head>
+<body class="bg-warm-50 text-slate-800">
+
+  <div id="root"></div>
+
+  <!-- React Logic -->
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
+
+    function App() {
+      // Views state: 'landing' | 'new_case' | 'dashboard' | 'case_details' | 'audit_logs'
+      const [view, setView] = useState('landing');
+      
+      const [cases, setCases] = useState([]);
+      const [activeCase, setActiveCase] = useState(null);
+      const [timeline, setTimeline] = useState([]);
+      const [documents, setDocuments] = useState([]);
+      const [auditLogs, setAuditLogs] = useState([]);
+      const [loading, setLoading] = useState(false);
+      
+      // Form States
+      const [tenantName, setTenantName] = useState('');
+      const [tenantEmail, setTenantEmail] = useState('');
+      const [propertyAddress, setPropertyAddress] = useState('');
+      const [jurisdiction, setJurisdiction] = useState('california');
+      const [issueDescription, setIssueDescription] = useState('');
+      
+      // Chat State (Intake Agent)
+      const [chatMessages, setChatMessages] = useState([]);
+      const [chatInput, setChatInput] = useState('');
+      const [chatLoading, setChatLoading] = useState(false);
+      const [activeDocument, setActiveDocument] = useState(null);
+      const [readyToReview, setReadyToReview] = useState(false);
+      
+      // Landlord Response Modal State
+      const [responseModalOpen, setResponseModalOpen] = useState(false);
+      const [responseActionType, setResponseActionType] = useState('note');
+      const [responseNotes, setResponseNotes] = useState('');
+      
+      const chatEndRef = useRef(null);
+
+      // Fetch all cases
+      const fetchCases = async () => {
+        setLoading(true);
+        try {
+          const res = await fetch('/api/cases');
+          if (res.ok) {
+            const data = await res.json();
+            setCases(data);
+          }
+        } catch (e) {
+          console.error("Error fetching cases", e);
+        }
+        setLoading(false);
+      };
+
+      // Fetch case details
+      const fetchCaseDetails = async (id) => {
+        setLoading(true);
+        try {
+          const res = await fetch(`/api/cases/${id}`);
+          if (res.ok) {
+            const data = await res.json();
+            setActiveCase(data.case);
+            setTimeline(data.timeline);
+            setDocuments(data.documents);
+            setAuditLogs(data.audit_logs);
+            
+            // Reconstruct chat history for the chat interface
+            const chatEvents = data.timeline.filter(t => t.event_type === 'tenant_message' || t.event_type === 'agent_reply');
+            const messages = chatEvents.map(t => ({
+              role: t.event_type === 'tenant_message' ? 'user' : 'agent',
+              text: t.notes
+            }));
+            setChatMessages(messages);
+            
+            // Find active draft documents if any
+            const draftNotice = data.documents.find(d => d.document_type === 'notice_to_repair' && d.status === 'draft');
+            if (draftNotice) {
+              setActiveDocument(draftNotice);
+              setReadyToReview(true);
+            } else {
+              // Find approved notice
+              const approvedNotice = data.documents.find(d => d.document_type === 'notice_to_repair');
+              if (approvedNotice) {
+                setActiveDocument(approvedNotice);
+                setReadyToReview(false);
+              } else {
+                setActiveDocument(null);
+                setReadyToReview(false);
+              }
+            }
+          }
+        } catch (e) {
+          console.error("Error fetching case details", e);
+        }
+        setLoading(false);
+      };
+
+      // Fetch all audit logs for admin/judge viewer
+      const fetchAllAuditLogs = async () => {
+        try {
+          const res = await fetch('/api/audit-logs');
+          if (res.ok) {
+            const data = await res.json();
+            setAuditLogs(data);
+          }
+        } catch (e) {
+          console.error("Error fetching all audit logs", e);
+        }
+      };
+
+      useEffect(() => {
+        if (view === 'dashboard') {
+          fetchCases();
+        } else if (view === 'audit_logs') {
+          fetchAllAuditLogs();
+        }
+      }, [view]);
+
+      useEffect(() => {
+        if (chatEndRef.current) {
+          chatEndRef.current.scrollIntoView({ behavior: 'smooth' });
+        }
+      }, [chatMessages]);
+
+      // Handle Case Creation Form submission
+      const handleCreateCase = async (e) => {
+        e.preventDefault();
+        setLoading(true);
+        try {
+          const res = await fetch('/api/cases', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              tenant_name: tenantName,
+              tenant_email: tenantEmail,
+              property_address: propertyAddress,
+              jurisdiction,
+              issue_description: issueDescription
+            })
+          });
+          if (res.ok) {
+            const newCase = await res.json();
+            // Reset form fields
+            setTenantName('');
+            setTenantEmail('');
+            setPropertyAddress('');
+            setIssueDescription('');
+            
+            // Move directly to details view to start the chat
+            setView('case_details');
+            fetchCaseDetails(newCase.id);
+          }
+        } catch (e) {
+          console.error("Failed to create case", e);
+        }
+        setLoading(false);
+      };
+
+      // Send chat message to Intake Agent
+      const handleSendChat = async (e) => {
+        e.preventDefault();
+        if (!chatInput.trim() || chatLoading) return;
+        
+        const text = chatInput;
+        setChatInput('');
+        setChatMessages(prev => [...prev, { role: 'user', text }]);
+        setChatLoading(true);
+
+        try {
+          const res = await fetch(`/api/cases/${activeCase.id}/chat`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ message: text })
+          });
+          if (res.ok) {
+            const data = await res.json();
+            setChatMessages(prev => [...prev, { role: 'agent', text: data.reply }]);
+            
+            // Check if draft notice is ready
+            if (data.ready_to_review) {
+              fetchCaseDetails(activeCase.id);
+            }
+          }
+        } catch (e) {
+          console.error("Error chatting with agent", e);
+        }
+        setChatLoading(false);
+      };
+
+      // Approve & Mark notice as sent
+      const handleApproveNotice = async () => {
+        if (!activeCase) return;
+        setLoading(true);
+        try {
+          const res = await fetch(`/api/cases/${activeCase.id}/approve`, {
+            method: 'POST'
+          });
+          if (res.ok) {
+            fetchCaseDetails(activeCase.id);
+          }
+        } catch (e) {
+          console.error("Error approving notice", e);
+        }
+        setLoading(false);
+      };
+
+      // Approve Escalation
+      const handleApproveEscalation = async () => {
+        if (!activeCase) return;
+        setLoading(true);
+        try {
+          const res = await fetch(`/api/cases/${activeCase.id}/approve-escalation`, {
+            method: 'POST'
+          });
+          if (res.ok) {
+            fetchCaseDetails(activeCase.id);
+          }
+        } catch (e) {
+          console.error("Error approving escalation", e);
+        }
+        setLoading(false);
+      };
+
+      // Log landlord response
+      const handleLogResponse = async (e) => {
+        e.preventDefault();
+        if (!activeCase) return;
+        setLoading(true);
+        try {
+          const res = await fetch(`/api/cases/${activeCase.id}/response`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              action_type: responseActionType,
+              notes: responseNotes
+            })
+          });
+          if (res.ok) {
+            setResponseModalOpen(false);
+            setResponseNotes('');
+            fetchCaseDetails(activeCase.id);
+          }
+        } catch (e) {
+          console.error("Error logging response", e);
+        }
+        setLoading(false);
+      };
+
+      // Run Watchdog manually for evaluation/grading
+      const handleRunWatchdog = async () => {
+        setLoading(true);
+        try {
+          const res = await fetch('/api/watchdog/run', { method: 'POST' });
+          if (res.ok) {
+            alert("Watchdog scan completed! Deadlines evaluated, notifications created, and lapsed notices escalated.");
+            if (activeCase) {
+              fetchCaseDetails(activeCase.id);
+            } else if (view === 'dashboard') {
+              fetchCases();
+            }
+          }
+        } catch (e) {
+          console.error("Error triggering watchdog", e);
+        }
+        setLoading(false);
+      };
+
+      // Helper for status classes
+      const getStatusClass = (status) => {
+        switch (status) {
+          case 'DRAFTING': return 'status-drafting';
+          case 'AWAITING_RESPONSE': return 'status-sent';
+          case 'ESCALATION_READY': return 'status-escalation-ready';
+          case 'ESCALATED': return 'status-escalated';
+          case 'RESOLVED': return 'status-resolved';
+          default: return 'bg-gray-100 text-gray-800';
+        }
+      };
+
+      return (
+        <div class="min-h-screen flex flex-col">
+          
+          {/* Header */}
+          <header class="bg-white border-b border-warm-200 sticky top-0 z-50">
+            <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
+              <div class="flex items-center space-x-3 cursor-pointer" onClick={() => setView('landing')}>
+                <div class="h-10 w-10 rounded-full bg-sage-500 flex items-center justify-center text-white text-lg font-bold">
+                  <i class="fa-solid fa-clock-rotate-left"></i>
+                </div>
+                <div>
+                  <span class="text-xl font-bold tracking-tight text-sage-900 block font-outfit">RepairClock</span>
+                  <span class="text-xs text-sage-600 block -mt-1 font-medium">Tenant Deadline Watchdog</span>
+                </div>
+              </div>
+              
+              <nav class="flex items-center space-x-2">
+                <button 
+                  onClick={() => setView('dashboard')}
+                  class={`px-4 py-2 text-sm font-medium rounded-full transition-colors ${view === 'dashboard' ? 'bg-sage-100 text-sage-700' : 'text-slate-600 hover:text-slate-900'}`}
+                >
+                  <i class="fa-solid fa-chart-simple mr-1.5"></i> My Cases
+                </button>
+                <button 
+                  onClick={() => setView('audit_logs')}
+                  class={`px-4 py-2 text-sm font-medium rounded-full transition-colors ${view === 'audit_logs' ? 'bg-sage-100 text-sage-700' : 'text-slate-600 hover:text-slate-900'}`}
+                >
+                  <i class="fa-solid fa-file-invoice mr-1.5"></i> Audit Trail
+                </button>
+                <button 
+                  onClick={handleRunWatchdog}
+                  class="px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-full shadow-sm transition-all"
+                  title="Run scheduled watchdog check on all active cases"
+                >
+                  <i class="fa-solid fa-bolt mr-1"></i> Trigger Watchdog
+                </button>
+              </nav>
+            </div>
+          </header>
+
+          {/* Main Content Area */}
+          <main class="flex-grow">
+            
+            {/* View 1: Landing Page */}
+            {view === 'landing' && (
+              <div class="py-12 sm:py-20 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto">
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
+                  <div class="lg:col-span-7 space-y-6">
+                    <div class="inline-flex items-center space-x-2 bg-sage-50 border border-sage-200 px-3 py-1 rounded-full text-sage-700 text-sm font-medium">
+                      <i class="fa-solid fa-shield-halved"></i>
+                      <span>Free Multi-Agent Tenant Legal Aid Assistant</span>
+                    </div>
+                    
+                    <h1 class="text-4xl sm:text-6xl font-bold tracking-tight text-sage-900 leading-tight">
+                      Your landlord has a deadline. <br />
+                      <span class="text-sage-500 font-outfit">Now it has teeth.</span>
+                    </h1>
+                    
+                    <p class="text-lg sm:text-xl text-slate-600 max-w-2xl leading-relaxed">
+                      RepairClock turns a tenant's repair complaint into a tracked legal case — drafting the correct notice for their jurisdiction, watching the clock, and automatically escalating to the next legal step the moment a deadline lapses.
+                    </p>
+
+                    <div class="flex flex-col sm:flex-row space-y-3 sm:space-y-0 sm:space-x-4 pt-4">
+                      <button 
+                        onClick={() => setView('new_case')}
+                        class="px-8 py-4 bg-sage-600 hover:bg-sage-700 text-white font-semibold rounded-2xl shadow-lg hover:shadow-xl transition-all text-center flex items-center justify-center space-x-2 text-lg hover-scale"
+                      >
+                        <span>Start a Case</span>
+                        <i class="fa-solid fa-arrow-right"></i>
+                      </button>
+                      <button 
+                        onClick={() => setView('dashboard')}
+                        class="px-8 py-4 bg-white border border-warm-200 hover:bg-warm-100 text-slate-700 font-semibold rounded-2xl shadow-sm transition-all text-center hover-scale"
+                      >
+                        View Active Clock
+                      </button>
+                    </div>
+                  </div>
+                  
+                  {/* Visual Promo Panel */}
+                  <div class="lg:col-span-5">
+                    <div class="bg-white border border-warm-200 rounded-3xl p-6 sm:p-8 card-shadow space-y-6">
+                      <h3 class="text-xl font-bold text-sage-900 font-outfit border-b border-warm-100 pb-3">How RepairClock Works</h3>
+                      
+                      <div class="space-y-4">
+                        <div class="flex items-start space-x-3.5">
+                          <div class="h-8 w-8 rounded-full bg-sage-100 flex items-center justify-center text-sage-600 font-bold shrink-0">1</div>
+                          <div>
+                            <h4 class="font-bold text-slate-800 text-sm">Conversational Intake</h4>
+                            <p class="text-slate-500 text-xs mt-0.5">Chat with the Intake Agent. We verify your jurisdiction (CA, NY, TX, FL, IL, WA) and classify severity.</p>
+                          </div>
+                        </div>
+                        
+                        <div class="flex items-start space-x-3.5">
+                          <div class="h-8 w-8 rounded-full bg-sage-100 flex items-center justify-center text-sage-600 font-bold shrink-0">2</div>
+                          <div>
+                            <h4 class="font-bold text-slate-800 text-sm">Notice Generating</h4>
+                            <p class="text-slate-500 text-xs mt-0.5">We call our local rules server and fetch actual statutes to draft a customized Notice to Repair.</p>
+                          </div>
+                        </div>
+
+                        <div class="flex items-start space-x-3.5">
+                          <div class="h-8 w-8 rounded-full bg-sage-100 flex items-center justify-center text-sage-600 font-bold shrink-0">3</div>
+                          <div>
+                            <h4 class="font-bold text-slate-800 text-sm">Deadline Watchdog</h4>
+                            <p class="text-slate-500 text-xs mt-0.5">Once you click 'Send', the Watchdog Agent monitors the clock daily. Landlord went silent?</p>
+                          </div>
+                        </div>
+
+                        <div class="flex items-start space-x-3.5">
+                          <div class="h-8 w-8 rounded-full bg-sage-100 flex items-center justify-center text-sage-600 font-bold shrink-0">4</div>
+                          <div>
+                            <h4 class="font-bold text-slate-800 text-sm">Auto-Escalation</h4>
+                            <p class="text-slate-500 text-xs mt-0.5">Lapsed deadlines trigger the Escalation Agent to draft building code complaints or rent escrow filings.</p>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* View 2: New Case (Intake Form) */}
+            {view === 'new_case' && (
+              <div class="py-12 px-4 sm:px-6 lg:px-8 max-w-3xl mx-auto">
+                <div class="bg-white border border-warm-200 rounded-3xl p-6 sm:p-8 card-shadow space-y-6">
+                  <div class="flex items-center space-x-3">
+                    <button onClick={() => setView('landing')} class="text-slate-400 hover:text-slate-600"><i class="fa-solid fa-chevron-left text-lg"></i></button>
+                    <h2 class="text-2xl font-bold text-sage-900 font-outfit">Open a New Repair Case</h2>
+                  </div>
+                  
+                  <form onSubmit={handleCreateCase} class="space-y-4">
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      <div>
+                        <label class="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Your Full Name</label>
+                        <input 
+                          type="text" required placeholder="e.g. Navya Verma"
+                          value={tenantName} onChange={(e) => setTenantName(e.target.value)}
+                          class="w-full border border-warm-200 focus:border-sage-500 focus:ring-1 focus:ring-sage-500 rounded-xl p-3 bg-warm-50 text-sm outline-none transition-all"
+                        />
+                      </div>
+                      <div>
+                        <label class="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Your Email</label>
+                        <input 
+                          type="email" required placeholder="e.g. navya@example.com"
+                          value={tenantEmail} onChange={(e) => setTenantEmail(e.target.value)}
+                          class="w-full border border-warm-200 focus:border-sage-500 focus:ring-1 focus:ring-sage-500 rounded-xl p-3 bg-warm-50 text-sm outline-none transition-all"
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Property Address</label>
+                      <input 
+                        type="text" required placeholder="Street address, Unit number, City, Zip"
+                        value={propertyAddress} onChange={(e) => setPropertyAddress(e.target.value)}
+                        class="w-full border border-warm-200 focus:border-sage-500 focus:ring-1 focus:ring-sage-500 rounded-xl p-3 bg-warm-50 text-sm outline-none transition-all"
+                      />
+                    </div>
+
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">State / Jurisdiction</label>
+                      <select 
+                        value={jurisdiction} onChange={(e) => setJurisdiction(e.target.value)}
+                        class="w-full border border-warm-200 focus:border-sage-500 focus:ring-1 focus:ring-sage-500 rounded-xl p-3 bg-warm-50 text-sm outline-none transition-all"
+                      >
+                        <option value="california">California (LA, SF, Statewide)</option>
+                        <option value="new_york">New York (NYC, Albany, Statewide)</option>
+                        <option value="texas">Texas (Austin, Houston, Statewide)</option>
+                        <option value="florida">Florida (Miami, Statewide)</option>
+                        <option value="illinois">Illinois (Chicago, Statewide)</option>
+                        <option value="washington">Washington (Seattle, Statewide)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label class="block text-xs font-semibold text-slate-500 uppercase tracking-wider mb-1">Describe the Repair Issue</label>
+                      <textarea 
+                        required rows="4" placeholder="Describe what is broken, when it started, and what actions have been taken..."
+                        value={issueDescription} onChange={(e) => setIssueDescription(e.target.value)}
+                        class="w-full border border-warm-200 focus:border-sage-500 focus:ring-1 focus:ring-sage-500 rounded-xl p-3 bg-warm-50 text-sm outline-none transition-all"
+                      ></textarea>
+                    </div>
+
+                    <button 
+                      type="submit" disabled={loading}
+                      class="w-full py-4 bg-sage-600 hover:bg-sage-700 text-white font-bold rounded-xl transition-all shadow-md flex items-center justify-center space-x-2"
+                    >
+                      {loading ? <span>Saving...</span> : <span>Initiate Case & Start Intake</span>}
+                    </button>
+                  </form>
+                </div>
+              </div>
+            )}
+
+            {/* View 3: Dashboard */}
+            {view === 'dashboard' && (
+              <div class="py-12 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto space-y-6">
+                <div class="flex items-center justify-between">
+                  <div>
+                    <h2 class="text-3xl font-bold text-sage-900 font-outfit">My Active Cases</h2>
+                    <p class="text-sm text-slate-500 mt-1">Monitor deadlines and track active repair letters.</p>
+                  </div>
+                  <button 
+                    onClick={() => setView('new_case')}
+                    class="px-5 py-3 bg-sage-600 hover:bg-sage-700 text-white font-bold rounded-xl transition-all shadow-md flex items-center space-x-2 hover-scale"
+                  >
+                    <i class="fa-solid fa-plus"></i>
+                    <span>New Case</span>
+                  </button>
+                </div>
+
+                {loading && cases.length === 0 ? (
+                  <div class="text-center py-20">
+                    <i class="fa-solid fa-spinner fa-spin text-4xl text-sage-500"></i>
+                    <p class="text-slate-500 text-sm mt-3">Loading your cases...</p>
+                  </div>
+                ) : cases.length === 0 ? (
+                  <div class="text-center py-20 bg-white border border-warm-200 rounded-3xl p-8 card-shadow space-y-4">
+                    <div class="text-slate-300 text-5xl"><i class="fa-regular fa-folder-open"></i></div>
+                    <p class="text-slate-500 font-medium">No cases found. Initiate a new case to start tracking!</p>
+                  </div>
+                ) : (
+                  <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                    {cases.map((c) => (
+                      <div 
+                        key={c.id} 
+                        onClick={() => { setView('case_details'); fetchCaseDetails(c.id); }}
+                        class="bg-white border border-warm-200 rounded-3xl p-6 card-shadow cursor-pointer hover-scale flex flex-col justify-between space-y-5"
+                      >
+                        <div class="space-y-3">
+                          <div class="flex items-center justify-between">
+                            <span class={`px-3 py-1 rounded-full text-xs font-semibold ${getStatusClass(c.status)}`}>
+                              {c.status.replace('_', ' ')}
+                            </span>
+                            <span class="text-xs text-slate-400 font-medium"><i class="fa-solid fa-location-dot mr-1"></i>{c.jurisdiction.toUpperCase()}</span>
+                          </div>
+                          
+                          <h3 class="text-lg font-bold text-slate-800 line-clamp-1 font-outfit">{c.property_address}</h3>
+                          <p class="text-slate-500 text-sm line-clamp-2">{c.issue_description}</p>
+                        </div>
+
+                        <div class="border-t border-warm-100 pt-4 flex items-center justify-between text-xs">
+                          {c.status === 'AWAITING_RESPONSE' ? (
+                            <div class="flex items-center space-x-1 text-emerald-600 font-semibold">
+                              <i class="fa-regular fa-clock"></i>
+                              <span>{c.days_left !== null ? `${c.days_left} days remaining` : 'Calculating...'}</span>
+                            </div>
+                          ) : c.status === 'ESCALATION_READY' ? (
+                            <div class="flex items-center space-x-1 text-red-600 font-bold">
+                              <i class="fa-solid fa-triangle-exclamation"></i>
+                              <span>Deadline Passed - Escalate</span>
+                            </div>
+                          ) : (
+                            <span class="text-slate-400">Created {new Date(c.created_at).toLocaleDateString()}</span>
+                          )}
+                          <span class="text-sage-600 font-semibold">Details <i class="fa-solid fa-chevron-right ml-1"></i></span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* View 4: Case Details (Chat, Document Preview, Timeline) */}
+            {view === 'case_details' && activeCase && (
+              <div class="py-8 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto space-y-6">
+                
+                {/* Back bar */}
+                <div class="flex items-center justify-between">
+                  <button 
+                    onClick={() => setView('dashboard')} 
+                    class="text-slate-500 hover:text-slate-800 text-sm font-semibold flex items-center space-x-1.5"
+                  >
+                    <i class="fa-solid fa-chevron-left"></i>
+                    <span>Back to Dashboard</span>
+                  </button>
+                  <div class="flex items-center space-x-2">
+                    <span class={`px-3 py-1 rounded-full text-xs font-semibold ${getStatusClass(activeCase.status)}`}>
+                      {activeCase.status.replace('_', ' ')}
+                    </span>
+                    <button 
+                      onClick={() => setResponseModalOpen(true)}
+                      class="px-4 py-2 text-xs font-semibold text-slate-700 bg-white border border-warm-200 rounded-full hover:bg-warm-100 transition-colors shadow-sm"
+                    >
+                      <i class="fa-solid fa-pen-to-square mr-1"></i> Log Landlord Update
+                    </button>
+                  </div>
+                </div>
+
+                <div class="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+                  
+                  {/* Left Column: Chat or Document Preview */}
+                  <div class="lg:col-span-8 space-y-6">
+                    
+                    {activeCase.status === 'DRAFTING' ? (
+                      /* Intake Chat Window */
+                      <div class="bg-white border border-warm-200 rounded-3xl card-shadow overflow-hidden flex flex-col h-[600px]">
+                        <div class="bg-sage-900 p-4 text-white flex items-center justify-between">
+                          <div class="flex items-center space-x-3">
+                            <div class="h-9 w-9 rounded-full bg-sage-700 flex items-center justify-center"><i class="fa-solid fa-user-tie"></i></div>
+                            <div>
+                              <h3 class="font-bold text-sm">Intake Agent</h3>
+                              <span class="text-[10px] text-sage-200 block">Classifies severity, loads skills & queries MCP rules</span>
+                            </div>
+                          </div>
+                          <span class="text-xs bg-sage-800 border border-sage-700 px-2 py-0.5 rounded text-sage-200">Gemini 2.5</span>
+                        </div>
+
+                        {/* Message list */}
+                        <div class="flex-grow p-4 overflow-y-auto space-y-4 bg-warm-50">
+                          {chatMessages.map((m, idx) => (
+                            <div key={idx} class={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                              <div class={`max-w-[75%] rounded-2xl p-4 text-sm leading-relaxed ${m.role === 'user' ? 'bg-sage-600 text-white rounded-tr-none' : 'bg-white border border-warm-200 text-slate-800 rounded-tl-none shadow-sm'}`}>
+                                {m.text}
+                              </div>
+                            </div>
+                          ))}
+                          {chatLoading && (
+                            <div class="flex justify-start">
+                              <div class="bg-white border border-warm-200 rounded-2xl rounded-tl-none p-4 shadow-sm text-sm text-slate-400">
+                                <i class="fa-solid fa-spinner fa-spin mr-2"></i> Agent is thinking...
+                              </div>
+                            </div>
+                          )}
+                          <div ref={chatEndRef}></div>
+                        </div>
+
+                        {/* Input bar */}
+                        <form onSubmit={handleSendChat} class="border-t border-warm-200 p-3 bg-white flex items-center space-x-2">
+                          <input 
+                            type="text" required placeholder="Type your response to the agent..."
+                            value={chatInput} onChange={(e) => setChatInput(e.target.value)}
+                            class="flex-grow border border-warm-200 focus:border-sage-500 focus:ring-1 focus:ring-sage-500 rounded-xl p-3 bg-warm-50 text-sm outline-none transition-all"
+                          />
+                          <button type="submit" class="bg-sage-600 text-white rounded-xl h-11 w-11 flex items-center justify-center hover:bg-sage-700 transition-colors shadow"><i class="fa-solid fa-paper-plane"></i></button>
+                        </form>
+                      </div>
+                    ) : (
+                      /* Document Viewer Panel (Notice / Escalation) */
+                      <div class="bg-white border border-warm-200 rounded-3xl p-6 sm:p-8 card-shadow space-y-6">
+                        <div class="flex items-center justify-between border-b border-warm-100 pb-4">
+                          <div>
+                            <h3 class="text-xl font-bold text-slate-800 font-outfit">
+                              {activeDocument?.document_type === 'notice_to_repair' ? 'Notice to Repair' : 'Housing Code Complaint'}
+                            </h3>
+                            <span class="text-xs text-slate-400 font-medium">Document State: {activeDocument?.status.toUpperCase()}</span>
+                          </div>
+                          
+                          {activeDocument && (
+                            <a 
+                              href={`/api/cases/${activeCase.id}/documents/${activeDocument.id}/pdf`}
+                              class="px-4 py-2 text-xs font-semibold text-sage-700 bg-sage-100 hover:bg-sage-200 rounded-full transition-colors flex items-center space-x-1"
+                            >
+                              <i class="fa-solid fa-file-pdf"></i>
+                              <span>Download PDF</span>
+                            </a>
+                          )}
+                        </div>
+
+                        {/* Preformatted text with disclaimer styling */}
+                        <div class="bg-warm-50 border border-warm-200 rounded-2xl p-6 text-sm text-slate-700 font-mono whitespace-pre-wrap leading-relaxed max-h-[500px] overflow-y-auto">
+                          {activeDocument ? activeDocument.content_text : 'Drafting is in progress. The Intake Agent will present the document here once completed.'}
+                        </div>
+
+                        {/* Action Bar */}
+                        {activeCase.status === 'ESCALATION_READY' && (
+                          <div class="bg-red-50 border border-red-200 rounded-2xl p-4 flex flex-col sm:flex-row items-center justify-between gap-4">
+                            <div>
+                              <h4 class="font-bold text-red-800 text-sm flex items-center"><i class="fa-solid fa-triangle-exclamation mr-1.5"></i>Action Required: Notice period expired!</h4>
+                              <p class="text-red-600 text-xs mt-0.5">The landlord failed to fix the issue. Escalation Agent has drafted the next legal tier document.</p>
+                            </div>
+                            <button 
+                              onClick={handleApproveEscalation}
+                              class="px-5 py-2.5 bg-red-600 hover:bg-red-700 text-white font-semibold rounded-xl text-xs shadow-md transition-all whitespace-nowrap"
+                            >
+                              Approve & Send Escalation
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Live Document Preview inside Drafting state */}
+                    {activeCase.status === 'DRAFTING' && activeDocument && (
+                      <div class="bg-white border border-warm-200 rounded-3xl p-6 card-shadow space-y-4">
+                        <div class="flex items-center justify-between border-b border-warm-100 pb-3">
+                          <h4 class="font-bold text-slate-800 font-outfit text-sm">Notice Draft Prepared by Intake Agent</h4>
+                          <span class="text-xs bg-amber-50 text-amber-700 border border-amber-200 px-2 py-0.5 rounded font-medium">Pending Approval</span>
+                        </div>
+                        
+                        <div class="bg-warm-50 border border-warm-200 rounded-xl p-4 text-xs font-mono text-slate-600 whitespace-pre-wrap max-h-60 overflow-y-auto">
+                          {activeDocument.content_text}
+                        </div>
+
+                        <div class="flex flex-col sm:flex-row justify-between items-center gap-3 pt-2">
+                          <p class="text-[10px] text-slate-400">Statutory references & disclaimer are verified by rule engine.</p>
+                          <div class="flex items-center space-x-2 w-full sm:w-auto">
+                            <a 
+                              href={`/api/cases/${activeCase.id}/documents/${activeDocument.id}/pdf`}
+                              class="px-4 py-2 border border-warm-200 hover:bg-warm-100 text-slate-600 rounded-xl text-xs text-center flex-1 sm:flex-none"
+                            >
+                              <i class="fa-solid fa-file-pdf mr-1"></i> Preview PDF
+                            </a>
+                            <button 
+                              onClick={handleApproveNotice}
+                              class="px-5 py-2 bg-sage-600 hover:bg-sage-700 text-white font-bold rounded-xl text-xs flex-1 sm:flex-none"
+                            >
+                              Approve & Mark as Sent
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Right Column: Case Meta and Timeline */}
+                  <div class="lg:col-span-4 space-y-6">
+                    
+                    {/* Case summary */}
+                    <div class="bg-white border border-warm-200 rounded-3xl p-6 card-shadow space-y-4">
+                      <h4 class="font-bold text-slate-800 font-outfit">Case Summary</h4>
+                      
+                      <div class="space-y-3 text-xs">
+                        <div class="flex justify-between py-1.5 border-b border-warm-100">
+                          <span class="text-slate-400 font-medium">Tenant</span>
+                          <span class="text-slate-800 font-bold">{activeCase.tenant_name}</span>
+                        </div>
+                        <div class="flex justify-between py-1.5 border-b border-warm-100">
+                          <span class="text-slate-400 font-medium">Email</span>
+                          <span class="text-slate-800 font-bold">{activeCase.tenant_email}</span>
+                        </div>
+                        <div class="flex justify-between py-1.5 border-b border-warm-100">
+                          <span class="text-slate-400 font-medium">Address</span>
+                          <span class="text-slate-800 font-bold text-right max-w-[70%] line-clamp-1">{activeCase.property_address}</span>
+                        </div>
+                        <div class="flex justify-between py-1.5 border-b border-warm-100">
+                          <span class="text-slate-400 font-medium">Jurisdiction</span>
+                          <span class="text-slate-800 font-bold uppercase">{activeCase.jurisdiction}</span>
+                        </div>
+                        <div class="flex justify-between py-1.5">
+                          <span class="text-slate-400 font-medium">Severity Classification</span>
+                          <span class="text-amber-700 font-bold">{activeCase.severity}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Vertical Timeline */}
+                    <div class="bg-white border border-warm-200 rounded-3xl p-6 card-shadow space-y-4">
+                      <h4 class="font-bold text-slate-800 font-outfit">Case Progress</h4>
+                      
+                      <div class="relative pl-6 border-l-2 border-warm-200 space-y-6 text-xs">
+                        {timeline.filter(t => !t.event_type.includes("message") && !t.event_type.includes("reply")).map((t) => (
+                          <div key={t.id} class="relative">
+                            {/* Dot icon */}
+                            <span class="absolute -left-[31px] top-0.5 bg-white border-2 border-sage-500 rounded-full h-4.5 w-4.5 flex items-center justify-center text-[8px] text-sage-600">
+                              <i class="fa-solid fa-circle"></i>
+                            </span>
+                            <div>
+                              <span class="text-[10px] text-slate-400 font-semibold block">{new Date(t.event_date).toLocaleString()}</span>
+                              <h5 class="font-bold text-slate-700 mt-0.5">{t.event_type.replace('_', ' ').toUpperCase()}</h5>
+                              <p class="text-slate-500 mt-1">{t.notes}</p>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* View 5: Audit Trail Viewer */}
+            {view === 'audit_logs' && (
+              <div class="py-12 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto space-y-6">
+                <div>
+                  <h2 class="text-3xl font-bold text-sage-900 font-outfit">Orchestrator Audit Trail Logs</h2>
+                  <p class="text-sm text-slate-500 mt-1">Full transparent logs of multi-agent reasoning, database checks, and legal citation constraints.</p>
+                </div>
+
+                <div class="bg-white border border-warm-200 rounded-3xl card-shadow overflow-hidden">
+                  <div class="overflow-x-auto">
+                    <table class="min-w-full divide-y divide-warm-100 text-xs">
+                      <thead class="bg-warm-50 text-slate-400 font-semibold uppercase tracking-wider">
+                        <tr>
+                          <th class="px-6 py-4 text-left">Timestamp</th>
+                          <th class="px-6 py-4 text-left">Agent</th>
+                          <th class="px-6 py-4 text-left">Action</th>
+                          <th class="px-6 py-4 text-left">Reasoning / Constraints Check</th>
+                          <th class="px-6 py-4 text-left">Case ID</th>
+                        </tr>
+                      </thead>
+                      <tbody class="divide-y divide-warm-100 text-slate-700 bg-white">
+                        {auditLogs.map((log) => (
+                          <tr key={log.id} class="hover:bg-warm-50">
+                            <td class="px-6 py-4 whitespace-nowrap font-medium text-slate-400">
+                              {new Date(log.timestamp).toLocaleString()}
+                            </td>
+                            <td class="px-6 py-4 whitespace-nowrap font-bold text-slate-800">
+                              <span class={`px-2 py-0.5 rounded text-[10px] ${log.agent_name.includes("Watchdog") ? 'bg-amber-50 text-amber-700 border border-amber-200' : log.agent_name.includes("Orchestrator") ? 'bg-sage-50 text-sage-800 border border-sage-200' : 'bg-purple-50 text-purple-700 border border-purple-200'}`}>
+                                {log.agent_name}
+                              </span>
+                            </td>
+                            <td class="px-6 py-4 whitespace-nowrap font-semibold">
+                              {log.action}
+                            </td>
+                            <td class="px-6 py-4 leading-relaxed max-w-lg">
+                              {log.reasoning_summary}
+                            </td>
+                            <td class="px-6 py-4 whitespace-nowrap font-medium text-slate-400">
+                              {log.case_id || 'Global / Daemon'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+            )}
+          </main>
+
+          {/* Footer */}
+          <footer class="bg-white border-t border-warm-200 py-6 text-center text-xs text-slate-400">
+            <div class="max-w-7xl mx-auto px-4">
+              <p>© 2026 RepairClock. Multi-Agent Watchdog System.</p>
+              <p class="mt-1 font-medium text-red-400/80">Disclaimer: RepairClock is an AI assistant providing template tools, not legal advice.</p>
+            </div>
+          </footer>
+
+          {/* Landlord Response Log Modal */}
+          {responseModalOpen && (
+            <div class="fixed inset-0 bg-slate-900/40 backdrop-blur-sm flex items-center justify-center z-50 p-4">
+              <div class="bg-white border border-warm-200 rounded-3xl p-6 max-w-md w-full card-shadow space-y-4">
+                <div class="flex items-center justify-between border-b border-warm-100 pb-3">
+                  <h3 class="font-bold text-slate-800 font-outfit text-base">Log Landlord Response</h3>
+                  <button onClick={() => setResponseModalOpen(false)} class="text-slate-400 hover:text-slate-600"><i class="fa-solid fa-xmark text-lg"></i></button>
+                </div>
+
+                <form onSubmit={handleLogResponse} class="space-y-4">
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-500 uppercase mb-1">What was the outcome?</label>
+                    <select 
+                      value={responseActionType} onChange={(e) => setResponseActionType(e.target.value)}
+                      class="w-full border border-warm-200 focus:border-sage-500 rounded-xl p-2.5 bg-warm-50 text-xs outline-none"
+                    >
+                      <option value="note">Log communication (Keep case active)</option>
+                      <option value="resolve">Repairs completed successfully (Resolve case)</option>
+                      <option value="close">Close case without completion</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label class="block text-xs font-semibold text-slate-500 uppercase mb-1">Description / Notes</label>
+                    <textarea 
+                      required rows="3" placeholder="Describe the response, phone call details, or photos of the repair..."
+                      value={responseNotes} onChange={(e) => setResponseNotes(e.target.value)}
+                      class="w-full border border-warm-200 focus:border-sage-500 rounded-xl p-2.5 bg-warm-50 text-xs outline-none"
+                    ></textarea>
+                  </div>
+
+                  <button 
+                    type="submit"
+                    class="w-full py-2.5 bg-sage-600 hover:bg-sage-700 text-white font-bold rounded-xl text-xs"
+                  >
+                    Save Response Entry
+                  </button>
+                </form>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById("root"));
+    root.render(<App />);
+  </script>
+</body>
+</html>
