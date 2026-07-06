@@ -1,4 +1,4 @@
-# RepairClock
+# RepairClock Fullstack AI Agent
 
 > "Your landlord has a deadline. Now it has teeth."
 
